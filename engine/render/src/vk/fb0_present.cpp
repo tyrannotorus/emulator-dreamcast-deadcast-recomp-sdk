@@ -26,8 +26,12 @@ namespace dream::render::vk {
 #if defined(__linux__)
 
 namespace {
-// Pages 16-20 of fb0's 21; NextUI draws in the first ones.
-constexpr std::uint32_t kFirstPage = 16, kPages = 5;
+// fb0's pages, of its mode's size: NextUI shows its own, 0 or 1. The frames go to the last pages fb0 holds, at most
+// kMaxPages and never NextUI's two; Deadcast's menu over the game to the two before them (Deadcast's ui/src/host.cpp
+// works them out the same way). Held: the rows NextUI's mode already reaches, when they are enough (the Brick's 16384
+// rows of 1024x768: frames in 16-20, the menu in 14-15); else all of fb0's memory, the mode's height raised to it
+// (an H700's mode reaches two pages of its six: frames in 2-5, the menu in NextUI's own 0-1).
+constexpr std::uint32_t kNextUiPages = 2, kMinPages = 3, kMaxPages = 5;
 // Allwinner's dma-buf export of the framebuffer's memory.
 struct FbDmabuf {
     std::uint32_t fd, flags;
@@ -38,16 +42,19 @@ constexpr unsigned long kFbGetDmabuf = _IOR('F', 0x21, FbDmabuf);
 struct Fb0Presenter::State {
     VkDevice device = VK_NULL_HANDLE;
     int fd = -1;
-    fb_var_screeninfo as_found{};  // NextUI's page, shown again at the end
+    fb_var_screeninfo as_found{};  // NextUI's mode and page, put back at the end
+    fb_var_screeninfo mode{};      // the mode panned in: NextUI's, its height raised if it had to be
+    bool raised = false;           // the mode's height was raised
     std::uint32_t line = 0;
     VkDeviceSize page_bytes = 0;
+    std::uint32_t first = 0, pages = 0;  // the frames' pages
     VkBuffer buffer = VK_NULL_HANDLE;  // the pages, as memory the GPU copies into
     VkDeviceMemory memory = VK_NULL_HANDLE;
     // The pages as linear images on that memory, where the device blits into them (can_blit).
-    VkImage page_image[kPages] = {};
-    bool page_used[kPages] = {};  // written before: its layout is TRANSFER_DST_OPTIMAL
+    VkImage page_image[kMaxPages] = {};
+    bool page_used[kMaxPages] = {};  // written before: its layout is TRANSFER_DST_OPTIMAL
     bool direct = false;
-    std::uint32_t next = 0;  // the next of kPages to write
+    std::uint32_t next = 0;  // the next of the pages to write
 
     // The present thread: frames in submission order, each shown once its fence has signalled.
     struct Frame {
@@ -105,7 +112,7 @@ struct Fb0Presenter::State {
     }
 
     void pan(std::uint32_t page) {
-        fb_var_screeninfo v = as_found;
+        fb_var_screeninfo v = mode;
         v.xoffset = 0;
         v.yoffset = page * v.yres;
         if (ioctl(fd, FBIOPAN_DISPLAY, &v)) {
@@ -143,13 +150,38 @@ std::unique_ptr<Fb0Presenter> Fb0Presenter::create(Context& ctx, std::string& er
         error = "fb0 is not BGRA8";
         return nullptr;
     }
+    if (v.yres > v.xres) {
+        // a panel mounted portrait (the RG28XX's 480x640): frames would need turning
+        error = "fb0 is " + std::to_string(v.xres) + "x" + std::to_string(v.yres) + ": a portrait screen is not supported";
+        return nullptr;
+    }
     s.line = fix.line_length;
     s.page_bytes = static_cast<VkDeviceSize>(s.line) * v.yres;
-    const VkDeviceSize size = s.page_bytes * (kFirstPage + kPages);
-    if (s.line < v.xres * 4 || size > fix.smem_len || v.yres_virtual < v.yres * (kFirstPage + kPages)) {
+    const std::uint32_t reached = v.yres_virtual / v.yres;
+    const std::uint32_t total = reached >= kNextUiPages + kMinPages
+                                    ? reached
+                                    : static_cast<std::uint32_t>(fix.smem_len / s.page_bytes);
+    s.first = std::max(kNextUiPages, total > kMaxPages ? total - kMaxPages : 0u);
+    s.pages = total > s.first ? std::min(total - s.first, kMaxPages) : 0;
+    const VkDeviceSize size = s.page_bytes * (s.first + s.pages);
+    if (s.line < v.xres * 4 || s.pages < kMinPages || size > fix.smem_len) {
         error = "fb0 has too few pages";
         return nullptr;
     }
+    s.mode = v;
+    if (v.yres_virtual < v.yres * (s.first + s.pages)) {
+        fb_var_screeninfo raised = v;
+        raised.yres_virtual = v.yres * (s.first + s.pages);
+        if (ioctl(fd, FBIOPUT_VSCREENINFO, &raised) || ioctl(fd, FBIOGET_VSCREENINFO, &raised) ||
+            raised.xres != v.xres || raised.yres != v.yres || raised.yres_virtual < v.yres * (s.first + s.pages)) {
+            ioctl(fd, FBIOPUT_VSCREENINFO, &s.as_found);
+            error = "fb0's mode cannot reach its pages";
+            return nullptr;
+        }
+        s.mode = raised;
+        s.raised = true;
+    }
+    std::printf("window: fb0 %ux%u, frames in pages %u-%u of %u\n", v.xres, v.yres, s.first, s.first + s.pages - 1, total);
     void* map = mmap(nullptr, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (map != MAP_FAILED) {
         s.mapped = static_cast<std::uint8_t*>(map);
@@ -216,7 +248,7 @@ std::unique_ptr<Fb0Presenter> Fb0Presenter::create(Context& ctx, std::string& er
     vkGetPhysicalDeviceFormatProperties(ctx.physical_device(), VK_FORMAT_B8G8R8A8_UNORM, &fp);
     if (fp.linearTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) {
         bool ok = true;
-        for (std::uint32_t i = 0; i < kPages && ok; ++i) {
+        for (std::uint32_t i = 0; i < s.pages && ok; ++i) {
             VkExternalMemoryImageCreateInfo eic{};
             eic.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
             eic.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
@@ -243,7 +275,7 @@ std::unique_ptr<Fb0Presenter> Fb0Presenter::create(Context& ctx, std::string& er
             const VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
             VkSubresourceLayout sl{};
             vkGetImageSubresourceLayout(s.device, s.page_image[i], &sub, &sl);
-            const VkDeviceSize at = static_cast<VkDeviceSize>(kFirstPage + i) * s.page_bytes;
+            const VkDeviceSize at = static_cast<VkDeviceSize>(s.first + i) * s.page_bytes;
             ok = sl.rowPitch == s.line && sl.offset == 0 && (ir.memoryTypeBits >> type & 1u) && ir.alignment &&
                  at % ir.alignment == 0 && at + ir.size <= req.size &&
                  vkBindImageMemory(s.device, s.page_image[i], s.memory, at) == VK_SUCCESS;
@@ -289,9 +321,10 @@ Fb0Presenter::~Fb0Presenter() {
     if (s_->memory)
         vkFreeMemory(s_->device, s_->memory, nullptr);
     if (s_->fd >= 0) {
-        if (s_->memory) {
+        if (s_->memory || s_->raised) {
+            // NextUI's page again, in its own mode
             fb_var_screeninfo v = s_->as_found;
-            ioctl(s_->fd, FBIOPAN_DISPLAY, &v);  // NextUI's page again
+            ioctl(s_->fd, s_->raised ? FBIOPUT_VSCREENINFO : FBIOPAN_DISPLAY, &v);
         }
         close(s_->fd);
     }
@@ -305,8 +338,8 @@ void Fb0Presenter::record_blit(VkCommandBuffer cmd, VkImage image, VkExtent2D si
                                std::uint32_t& page) {
     State& s = *s_;
     const std::uint32_t i = s.next;
-    page = kFirstPage + i;
-    s.next = (s.next + 1) % kPages;
+    page = s.first + i;
+    s.next = (s.next + 1) % s.pages;
     // The frame's shape kept (a 4:3 frame on a wider panel between black bars), centred.
     const double fit = std::min(static_cast<double>(extent_.width) / size.width,
                                 static_cast<double>(extent_.height) / size.height);
@@ -367,8 +400,8 @@ void Fb0Presenter::record_copy(VkCommandBuffer cmd, VkImage image, std::uint32_t
         record_blit(cmd, image, extent_, VK_FILTER_NEAREST, page);
         return;
     }
-    page = kFirstPage + s.next;
-    s.next = (s.next + 1) % kPages;
+    page = s.first + s.next;
+    s.next = (s.next + 1) % s.pages;
     VkBufferImageCopy copy{};
     copy.bufferOffset = static_cast<VkDeviceSize>(page) * s.page_bytes;
     copy.bufferRowLength = s.line / 4;
