@@ -23,6 +23,10 @@ Context::~Context() {
 }
 
 bool Context::create(const std::vector<const char*>& surface_extensions) {
+#if defined(DREAM_VK_RUNTIME)
+    if (!load_global(error_))
+        return false;
+#endif
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "Dreamcast recomp";
@@ -52,6 +56,9 @@ bool Context::create(const std::vector<const char*>& surface_extensions) {
         error_ = "vkCreateInstance failed (no Vulkan driver?)";
         return false;
     }
+#if defined(DREAM_VK_RUNTIME)
+    load_instance(instance_);
+#endif
 
     if (!pick_device()) {
         destroy();
@@ -107,7 +114,11 @@ bool Context::pick_device() {
     caps_.fragment_shader_interlock =
         has_extension(device_exts, "VK_EXT_fragment_shader_interlock");
 
-    std::vector<const char*> enabled{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // A window's swapchain, where the device has one: a NextUI handheld's frames go to fb0 instead (an H700's driver
+    // has no window system)
+    std::vector<const char*> enabled;
+    if (has_extension(device_exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+        enabled.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     // Required by the specification whenever the device is a portability driver (MoltenVK).
     if (has_extension(device_exts, "VK_KHR_portability_subset"))
         enabled.push_back("VK_KHR_portability_subset");

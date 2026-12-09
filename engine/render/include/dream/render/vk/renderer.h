@@ -15,7 +15,7 @@
 #include "dream/render/vk/resources.h"
 #include "dream/render/vk/texture_cache.h"
 
-#include <vulkan/vulkan.h>
+#include "dream/render/vk/vulkan.h"
 
 namespace dream::render::vk {
 

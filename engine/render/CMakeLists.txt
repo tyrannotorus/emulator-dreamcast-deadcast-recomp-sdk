@@ -89,6 +89,7 @@ else()
 endif()
 add_library(dream_render_vk STATIC
   src/vk/context.cpp
+  src/vk/vulkan_loader.cpp
   ${_window_src}
   src/vk/fb0_present.cpp
   src/vk/frame_probe.cpp
@@ -102,11 +103,12 @@ add_library(dream_render_vk STATIC
 )
 add_dependencies(dream_render_vk dream_render_shaders)
 target_include_directories(dream_render_vk PUBLIC include PRIVATE ${_spv_dir})
-target_link_libraries(dream_render_vk PUBLIC dream::render Vulkan::Vulkan)
 if(DREAM_RENDER_NEXTUI)
-  target_compile_definitions(dream_render_vk PRIVATE DREAM_RENDER_FB0)
+  # The driver opened at run time (include/dream/render/vk/vulkan.h): the headers only, no loader linked
+  target_link_libraries(dream_render_vk PUBLIC dream::render Vulkan::Headers ${CMAKE_DL_LIBS})
+  target_compile_definitions(dream_render_vk PUBLIC DREAM_VK_RUNTIME VK_NO_PROTOTYPES PRIVATE DREAM_RENDER_FB0)
 else()
-  target_link_libraries(dream_render_vk PUBLIC SDL3::SDL3)
+  target_link_libraries(dream_render_vk PUBLIC dream::render Vulkan::Vulkan SDL3::SDL3)
 endif()
 if(WIN32)
   # DXGI flip-model presentation (src/vk/dxgi_present.cpp).

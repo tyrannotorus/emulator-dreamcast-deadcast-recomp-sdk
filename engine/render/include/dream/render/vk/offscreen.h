@@ -23,7 +23,7 @@
 #include "dream/render/vk/renderer.h"
 #include "dream/render/vk/resources.h"
 
-#include <vulkan/vulkan.h>
+#include "dream/render/vk/vulkan.h"
 
 namespace dream::render::vk {
 

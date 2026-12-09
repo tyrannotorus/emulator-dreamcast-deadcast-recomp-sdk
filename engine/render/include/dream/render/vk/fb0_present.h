@@ -9,7 +9,7 @@
 #include <memory>
 #include <string>
 
-#include <vulkan/vulkan.h>
+#include "dream/render/vk/vulkan.h"
 
 namespace dream::render::vk {
 
