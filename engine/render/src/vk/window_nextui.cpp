@@ -1,7 +1,8 @@
 // See window.h. The Window of a NextUI handheld build, compiled in place of the SDL3 window.cpp:
 // no window system, SDL3 or swapchain. Frames render into images of the panel's size and the
 // Fb0Presenter copies each into a page of /dev/fb0 and pans to it. The pad is read from its input
-// device: MENU ends the run, the rest goes to the game's pad.
+// device: MENU ends the run, the rest goes to the game's pad. The handheld is NextUI's $PLATFORM: the
+// TrimUI Brick (tg5040) or an Anbernic H700 handheld (h700).
 #include "dream/render/vk/window.h"
 
 #include <fcntl.h>
@@ -20,19 +21,48 @@
 
 namespace dream::render::vk {
 
+// A handheld's pad, buttons by their evdev codes as labelled on the device (NextUI's own CODE_*), the d-pad on the
+// hat; and its vibration motor
+struct Handheld {
+    const char* platform;  // NextUI's $PLATFORM
+    const char* pad;       // the pad's input device, by name
+    int a, b, x, y, l1, r1, select, start, l3, r3, menu;
+    int l2, r2;            // L2 and R2 as keys, or -1:
+    int l2_axis, r2_axis;  // as axes, positive while pressed, or -1
+    const char* l3_label;  // what L3 and R3 are labelled
+    const char* r3_label;
+    bool motor_voltage;    // the motor's strength as a voltage; else only on or off
+};
+
 namespace {
 constexpr std::uint32_t kFramesInFlight = 2;
 
-// The Brick's pad ("TRIMUI Player1"): buttons by evdev code (BTN_SOUTH is B, BTN_EAST A, as
-// labelled), the d-pad on the hat, L2 and R2 on two axes.
-int open_pad() {
+// The Brick: trimui_inputd's pad; L3 and R3 are its FN1 and FN2
+constexpr Handheld kBrick{"tg5040", "TRIMUI Player1", BTN_EAST, BTN_SOUTH, BTN_WEST, BTN_NORTH, BTN_TL, BTN_TR,
+                          BTN_SELECT, BTN_START, BTN_THUMBL, BTN_THUMBR, BTN_MODE, -1, -1, ABS_Z, ABS_RZ,
+                          "FN1", "FN2", true};
+// An H700 handheld: the gpio pad's codes are named other than its buttons (BTN_SOUTH is A, BTN_C Y, BTN_SELECT L2...)
+constexpr Handheld kH700{"h700", "ANBERNIC-keys", BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_C, BTN_WEST, BTN_Z,
+                         BTN_TL, BTN_TR, BTN_TR2, BTN_MODE, BTN_TL2, BTN_SELECT, BTN_START, -1, -1,
+                         "L3", "R3", false};
+
+// This one, by $PLATFORM; null for any other
+const Handheld* handheld() {
+    const char* platform = std::getenv("PLATFORM");
+    for (const Handheld* h : {&kBrick, &kH700})
+        if (platform && std::strcmp(platform, h->platform) == 0)
+            return h;
+    return nullptr;
+}
+
+int open_pad(const char* wanted) {
     char path[32], name[128];
     for (int i = 0; i < 16; ++i) {
         std::snprintf(path, sizeof path, "/dev/input/event%d", i);
         const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0)
             continue;
-        if (ioctl(fd, EVIOCGNAME(sizeof name), name) >= 0 && std::strcmp(name, "TRIMUI Player1") == 0)
+        if (ioctl(fd, EVIOCGNAME(sizeof name), name) >= 0 && std::strcmp(name, wanted) == 0)
             return fd;
         close(fd);
     }
@@ -48,16 +78,17 @@ bool button(std::uint32_t bits, int code) {
 enum : std::uint32_t {
     kInA = 1u << 0, kInB = 1u << 1, kInX = 1u << 2, kInY = 1u << 3,
     kInL1 = 1u << 4, kInR1 = 1u << 5, kInL2 = 1u << 6, kInR2 = 1u << 7,
-    kInSelect = 1u << 8, kInStart = 1u << 9, kInFn1 = 1u << 10, kInFn2 = 1u << 11,
+    kInSelect = 1u << 8, kInStart = 1u << 9, kInL3 = 1u << 10, kInR3 = 1u << 11,
     kInUp = 1u << 12, kInDown = 1u << 13, kInLeft = 1u << 14, kInRight = 1u << 15,
 };
 struct PadInput {
     std::string_view name;
     std::uint32_t bit;
 };
+// L3 and R3 by either label: the Brick's FN1 and FN2 are the same two inputs
 constexpr PadInput kPadInputs[] = {
     {"A", kInA}, {"B", kInB}, {"X", kInX}, {"Y", kInY}, {"L1", kInL1}, {"R1", kInR1}, {"L2", kInL2}, {"R2", kInR2},
-    {"SELECT", kInSelect}, {"START", kInStart}, {"FN1", kInFn1}, {"FN2", kInFn2},
+    {"SELECT", kInSelect}, {"START", kInStart}, {"L3", kInL3}, {"R3", kInR3}, {"FN1", kInL3}, {"FN2", kInR3},
     {"UP", kInUp}, {"DOWN", kInDown}, {"LEFT", kInLeft}, {"RIGHT", kInRight},
 };
 
@@ -77,11 +108,12 @@ void default_pad_controls(std::uint32_t (&inputs)[kPadControlCount]) {
     set(PadControl::RightTrigger, kInR1 | kInR2);
 }
 
-// The vibration motor, as NextUI's tg5040 PLAT_setRumble drives it: strength as the driver's
-// voltage (0.5 to 3.3 V, in microvolts), on and off by GPIO 227 (exported by NextUI).
+// The vibration motor, as NextUI's PLAT_setRumble drives it. The Brick's: strength as the driver's voltage (0.5 to
+// 3.3 V, in microvolts), on and off by GPIO 227 (exported by NextUI). An H700's: only on or off, by its power chip.
 constexpr const char* kRumblePower = "/sys/class/gpio/gpio227/value";
 constexpr const char* kRumbleVoltage = "/sys/class/motor/voltage";
 constexpr int kRumbleMinUv = 500000, kRumbleMaxUv = 3300000;
+constexpr const char* kRumbleSwitch = "/sys/class/power_supply/axp2202-battery/moto";
 
 void write_int(const char* path, int value) noexcept {
     const int fd = open(path, O_WRONLY | O_CLOEXEC);
@@ -119,6 +151,12 @@ Window::~Window() {
 
 bool Window::create(const char* title, int width, int height) {
     (void)title, (void)width, (void)height;  // the panel's size, always
+    hand_ = handheld();
+    if (!hand_) {
+        const char* platform = std::getenv("PLATFORM");
+        error_ = std::string("not a handheld this build knows (PLATFORM=") + (platform ? platform : "") + ")";
+        return false;
+    }
     if (!ctx_.create({})) {
         error_ = ctx_.error();
         return false;
@@ -149,12 +187,16 @@ bool Window::create(const char* title, int width, int height) {
     fb0_pages_.assign(kFramesInFlight, 0);
     probe_.create(ctx_);
 
-    input_fd_ = open_pad();
+    input_fd_ = open_pad(hand_->pad);
     if (input_fd_ < 0)
-        std::fprintf(stderr, "window: no pad (TRIMUI Player1); the game gets no input\n");
-    // The motor off, in case an earlier run left it on; NextUI's voltage, to restore on exit.
-    write_int(kRumblePower, 0);
-    rumble_found_uv_ = read_int(kRumbleVoltage);
+        std::fprintf(stderr, "window: no pad (%s); the game gets no input\n", hand_->pad);
+    // The motor off, in case an earlier run left it on; the Brick's voltage as NextUI set it, to restore on exit.
+    if (hand_->motor_voltage) {
+        write_int(kRumblePower, 0);
+        rumble_found_uv_ = read_int(kRumbleVoltage);
+    } else {
+        write_int(kRumbleSwitch, 0);
+    }
     set_bindings(Bindings::defaults());
     default_pad_controls(pad_inputs_);
     return create_swapchain();
@@ -298,7 +340,7 @@ bool Window::recreate_swapchain() {
 void Window::refresh_devices() {
     devices_.clear();
     if (input_fd_ >= 0)
-        devices_.push_back("TRIMUI Player1");
+        devices_.push_back(hand_->pad);
 }
 
 void Window::set_bindings(const Bindings& b) {
@@ -349,15 +391,16 @@ bool Window::poll() {
                     input_hat_x_ = ev.value;
                 else if (ev.code == ABS_HAT0Y)
                     input_hat_y_ = ev.value;
-                else if (ev.code == ABS_Z)
+                else if (ev.code == hand_->l2_axis)
                     input_l2_ = ev.value;
-                else if (ev.code == ABS_RZ)
+                else if (ev.code == hand_->r2_axis)
                     input_r2_ = ev.value;
             }
         }
     }
+    const Handheld& h = *hand_;
     // MENU: back to NextUI, unless an overlay owns it (Deadcast's menu)
-    if (escape_quits_ && button(input_buttons_, BTN_MODE))
+    if (escape_quits_ && button(input_buttons_, h.menu))
         running_ = false;
     // The motor's time up, or the game no longer getting the pad (a menu over it, the run ending).
     if (rumble_on_ && (!running_ || game_input_blocked_ || std::chrono::steady_clock::now() >= rumble_until_))
@@ -365,12 +408,13 @@ bool Window::poll() {
     // The game's pad: each control held while any of the inputs driving it is.
     const auto in = [](bool down, std::uint32_t bit) { return down ? bit : 0u; };
     const std::uint32_t held =
-        in(button(input_buttons_, BTN_EAST), kInA) | in(button(input_buttons_, BTN_SOUTH), kInB) |
-        in(button(input_buttons_, BTN_WEST), kInX) | in(button(input_buttons_, BTN_NORTH), kInY) |
-        in(button(input_buttons_, BTN_TL), kInL1) | in(button(input_buttons_, BTN_TR), kInR1) |
-        in(input_l2_ > 0, kInL2) | in(input_r2_ > 0, kInR2) |
-        in(button(input_buttons_, BTN_SELECT), kInSelect) | in(button(input_buttons_, BTN_START), kInStart) |
-        in(button(input_buttons_, BTN_THUMBL), kInFn1) | in(button(input_buttons_, BTN_THUMBR), kInFn2) |
+        in(button(input_buttons_, h.a), kInA) | in(button(input_buttons_, h.b), kInB) |
+        in(button(input_buttons_, h.x), kInX) | in(button(input_buttons_, h.y), kInY) |
+        in(button(input_buttons_, h.l1), kInL1) | in(button(input_buttons_, h.r1), kInR1) |
+        in(h.l2 >= 0 ? button(input_buttons_, h.l2) : input_l2_ > 0, kInL2) |
+        in(h.r2 >= 0 ? button(input_buttons_, h.r2) : input_r2_ > 0, kInR2) |
+        in(button(input_buttons_, h.select), kInSelect) | in(button(input_buttons_, h.start), kInStart) |
+        in(button(input_buttons_, h.l3), kInL3) | in(button(input_buttons_, h.r3), kInR3) |
         in(input_hat_y_ < 0, kInUp) | in(input_hat_y_ > 0, kInDown) |
         in(input_hat_x_ < 0, kInLeft) | in(input_hat_x_ > 0, kInRight);
     for (unsigned i = 0; i < kPadControlCount; ++i) {
@@ -425,13 +469,22 @@ float Window::pad_value(unsigned player, PadControl c) const noexcept {
 }
 
 // The handheld's motor for player 1, the strength scaled by rumble_scale onto the driver's voltage
-// range. Called on the guest's thread, as is poll(), which stops it when its time is up.
+// range (an H700's motor: on at any strength). Called on the guest's thread, as is poll(), which stops it when its
+// time is up.
 void Window::rumble(unsigned player, float strength, unsigned ms) noexcept {
-    if (player != 0)
+    if (player != 0 || !hand_)
         return;
     const float s = std::clamp(strength * rumble_scale, 0.0f, 1.0f);
     if (s <= 0.0f || ms == 0) {
         rumble_off();
+        return;
+    }
+    if (!hand_->motor_voltage) {
+        if (!rumble_on_) {
+            write_int(kRumbleSwitch, 1);
+            rumble_on_ = true;
+        }
+        rumble_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         return;
     }
     const int uv = kRumbleMinUv + static_cast<int>(s * static_cast<float>(kRumbleMaxUv - kRumbleMinUv));
@@ -449,7 +502,7 @@ void Window::rumble(unsigned player, float strength, unsigned ms) noexcept {
 void Window::rumble_off() noexcept {
     if (!rumble_on_)
         return;
-    write_int(kRumblePower, 0);
+    write_int(hand_ && !hand_->motor_voltage ? kRumbleSwitch : kRumblePower, 0);
     rumble_on_ = false;
 }
 

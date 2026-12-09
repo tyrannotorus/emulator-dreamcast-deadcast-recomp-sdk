@@ -20,7 +20,7 @@
 #include "dream/render/vk/leds.h"
 #include "dream/render/vk/resources.h"
 
-#include <vulkan/vulkan.h>
+#include "dream/render/vk/vulkan.h"
 
 struct SDL_Window;
 struct SDL_Gamepad;
@@ -57,6 +57,8 @@ enum class Control : unsigned {
     Back,
     Count
 };
+
+struct Handheld;  // NextUI builds: the handheld's pad and motor (window_nextui.cpp)
 
 class Window {
 public:
@@ -288,6 +290,7 @@ private:
     std::vector<std::unique_ptr<AttachmentImage>> fb0_targets_;
     std::vector<std::uint32_t> fb0_pages_;  // per frame in flight: the page its frame went to
     bool fb0_blitted_ = false;              // this frame went into its page by blit_frame
+    const Handheld* hand_ = nullptr;
     int input_fd_ = -1;
     std::uint32_t input_buttons_ = 0;  // bit per evdev button code from BTN_SOUTH
     int input_hat_x_ = 0, input_hat_y_ = 0, input_l2_ = 0, input_r2_ = 0;

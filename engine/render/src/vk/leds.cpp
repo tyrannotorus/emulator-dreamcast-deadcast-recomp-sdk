@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -68,8 +69,12 @@ struct Zone {
 };
 
 // The zones and brightness attributes NextUI drives on this device (its PLAT_initDefaultLeds and
-// PLAT_setLedBrightness, by the DEVICE its launcher exports): the Brick's top bar, F1, F2 and triggers.
+// PLAT_setLedBrightness, by the DEVICE its launcher exports): the Brick's top bar, F1, F2 and triggers. The Brick's
+// LED driver only: none elsewhere (an H700's LEDs, on the models that have them, are a serial microcontroller's).
 void device_layout(std::vector<std::string>& zones, std::vector<std::string>& brightness) {
+    const char* platform = std::getenv("PLATFORM");
+    if (!platform || std::strcmp(platform, "tg5040") != 0)
+        return;
     const char* d = std::getenv("DEVICE");
     const std::string device = d ? d : "brick";
     if (device == "brick" || device == "brickpro") {
