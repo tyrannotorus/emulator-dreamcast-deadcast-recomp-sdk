@@ -44,6 +44,7 @@ disc = 0123abcd...        each disc it plays: the SHA-1 its CHD's header records
 setting = rumble | Vibration | 0=Off, 100=On | 100
                           each setting: key | name | value=label, ... | default
 setting.tg5040 = ...      a setting on that handheld only, in place of a plain one with its key
+control.h700 = ...        a control on that handheld only, in place of a plain one with its key (below)
 ```
 
 The store offers a module only on the handhelds its `platform` names, and Deadcast plays it only there.
@@ -68,7 +69,7 @@ The port layer plays the game on this layout, with nothing declared:
 | Control | Key | Default |
 |---|---|---|
 | D-pad | `dpad_up`, `dpad_down`, `dpad_left`, `dpad_right` | `UP`, `DOWN`, `LEFT`, `RIGHT` |
-| A, B, X, Y | `a`, `b`, `x`, `y` | `A`, `B`, `X`, `Y` |
+| A, B, X, Y | `a`, `b`, `x`, `y` | `A`, `B`, `X`, `Y` on the Brick; `B`, `A`, `Y`, `X` on an H700, by position (the Dreamcast's A the bottom button) |
 | Start | `start` | `START` |
 | L, R triggers | `ltrigger`, `rtrigger` | `L1,L2` and `R1,R2` |
 | Stick | `stick_up`, `stick_down`, `stick_left`, `stick_right` | none; the handheld's own left stick, where it has one (the H700's), always drives it |

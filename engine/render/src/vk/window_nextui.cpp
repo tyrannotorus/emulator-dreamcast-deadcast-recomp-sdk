@@ -34,6 +34,7 @@ struct Handheld {
     const char* l3_label;  // what L3 and R3 are labelled
     const char* r3_label;
     bool motor_voltage;    // the motor's strength as a voltage; else only on or off
+    bool by_position;      // the default layout by position, the Dreamcast's A the bottom button; else by label
 };
 
 namespace {
@@ -42,11 +43,11 @@ constexpr std::uint32_t kFramesInFlight = 2;
 // The Brick: trimui_inputd's pad; L3 and R3 are its FN1 and FN2
 constexpr Handheld kBrick{"tg5040", "TRIMUI Player1", BTN_EAST, BTN_SOUTH, BTN_WEST, BTN_NORTH, BTN_TL, BTN_TR,
                           BTN_SELECT, BTN_START, BTN_THUMBL, BTN_THUMBR, BTN_MODE, -1, -1, ABS_Z, ABS_RZ, -1, -1,
-                          "FN1", "FN2", true};
+                          "FN1", "FN2", true, false};
 // An H700 handheld: the gpio pad's codes are named other than its buttons (BTN_SOUTH is A, BTN_C Y, BTN_SELECT L2...)
 constexpr Handheld kH700{"h700", "ANBERNIC-keys", BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_C, BTN_WEST, BTN_Z,
                          BTN_TL, BTN_TR, BTN_TR2, BTN_MODE, BTN_TL2, BTN_SELECT, BTN_START, -1, -1, ABS_Z, ABS_RX,
-                         "L3", "R3", false};
+                         "L3", "R3", false, true};
 
 // The left stick's radial dead zone, as Deadcast's emulator plays it (its mappings' dead_zone 10)
 constexpr float kStickDeadZone = 0.10f;
@@ -105,13 +106,14 @@ constexpr PadInput kPadInputs[] = {
     {"UP", kInUp}, {"DOWN", kInDown}, {"LEFT", kInLeft}, {"RIGHT", kInRight},
 };
 
-// The default layout: by the labels on the device, L1/L2 and R1/R2 the triggers, the stick unbound.
-void default_pad_controls(std::uint32_t (&inputs)[kPadControlCount]) {
+// The default layout, L1/L2 and R1/R2 the triggers, the stick unbound. The face buttons by the labels on the device
+// (the Brick's), or by position (an H700's): its X Y B A (north, west, south, east) the Dreamcast's Y X A B.
+void default_pad_controls(std::uint32_t (&inputs)[kPadControlCount], bool by_position) {
     const auto set = [&inputs](PadControl c, std::uint32_t bits) { inputs[static_cast<unsigned>(c)] = bits; };
-    set(PadControl::A, kInA);
-    set(PadControl::B, kInB);
-    set(PadControl::X, kInX);
-    set(PadControl::Y, kInY);
+    set(PadControl::A, by_position ? kInB : kInA);
+    set(PadControl::B, by_position ? kInA : kInB);
+    set(PadControl::X, by_position ? kInY : kInX);
+    set(PadControl::Y, by_position ? kInX : kInY);
     set(PadControl::Start, kInStart);
     set(PadControl::Up, kInUp);
     set(PadControl::Down, kInDown);
@@ -213,7 +215,7 @@ bool Window::create(const char* title, int width, int height) {
         write_int(kRumbleSwitch, 0);
     }
     set_bindings(Bindings::defaults());
-    default_pad_controls(pad_inputs_);
+    default_pad_controls(pad_inputs_, hand_->by_position);
     return create_swapchain();
 }
 
