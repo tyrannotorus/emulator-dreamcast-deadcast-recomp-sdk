@@ -34,6 +34,10 @@ struct PortInfo {
     // more lets frames that overran a VBlank on the SH-4 finish in time. The `cpu_speed` setting
     // and the flag override it.
     unsigned cpu_speed = 1;
+    // The resolution the game is drawn at when the host passes no `scale` setting (a port without a Resolution row in
+    // its manifest): kScalePanel (the display's own) or a multiple of 640x480. It wins over a `scale` the port's own
+    // settings file kept from an earlier run. -1: the setting, else this build's default.
+    int scale = -1;
 
     // Widescreen. Called every vblank on the guest thread with the target aspect ratio (4/3 means
     // off: restore the original), so it can re-assert values the game recomputes. `anamorphic`

@@ -276,6 +276,14 @@ public:
         if (!disc.empty() && !has_flag(args, "--hold-until-render"))
             args.push_back("--hold-until-render");
 #endif
+        // A port's own resolution (PortInfo::scale), unless the command line gives one
+        if (g_port && g_port->scale >= 0) {
+            bool given = has_flag(args, "--scale");
+            for (std::size_t i = 1; i + 1 < args.size() && !given; ++i)
+                given = args[i] == "--set" && args[i + 1].rfind("scale=", 0) == 0;
+            if (!given)
+                g_settings.set("scale", scale_arg(g_port->scale));
+        }
         // `--set` is parsed after this, but the texture keys decide which engine flags to add
         // here, so those two are applied now. parse_arg sets them again to the same value, and a
         // setting only becomes dirty once, so --save-settings behaves as it does for any key.
