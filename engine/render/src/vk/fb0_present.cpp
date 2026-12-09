@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -30,7 +31,9 @@ namespace {
 // kMaxPages and never NextUI's two; Deadcast's menu over the game to the two before them (Deadcast's ui/src/host.cpp
 // works them out the same way). Held: the rows NextUI's mode already reaches, when they are enough (the Brick's 16384
 // rows of 1024x768: frames in 16-20, the menu in 14-15); else all of fb0's memory, the mode's height raised to it
-// (an H700's mode reaches two pages of its six: frames in 2-5, the menu in NextUI's own 0-1).
+// (an H700's mode reaches two pages of its six: frames in 2-5, the menu in NextUI's own 0-1). Where fb0 holds fewer
+// than NextUI's two and kMinPages, the frames take every page from 0, kMinPages at least, and Deadcast's menu
+// borrows two of them while the game is paused. DEADUI_FB_PAGES (tests only): fewer pages than fb0 holds.
 constexpr std::uint32_t kNextUiPages = 2, kMinPages = 3, kMaxPages = 5;
 // Allwinner's dma-buf export of the framebuffer's memory.
 struct FbDmabuf {
@@ -158,14 +161,22 @@ std::unique_ptr<Fb0Presenter> Fb0Presenter::create(Context& ctx, std::string& er
     s.line = fix.line_length;
     s.page_bytes = static_cast<VkDeviceSize>(s.line) * v.yres;
     const std::uint32_t reached = v.yres_virtual / v.yres;
-    const std::uint32_t total = reached >= kNextUiPages + kMinPages
-                                    ? reached
-                                    : static_cast<std::uint32_t>(fix.smem_len / s.page_bytes);
-    s.first = std::max(kNextUiPages, total > kMaxPages ? total - kMaxPages : 0u);
-    s.pages = total > s.first ? std::min(total - s.first, kMaxPages) : 0;
+    const std::uint32_t held = static_cast<std::uint32_t>(fix.smem_len / s.page_bytes);
+    std::uint32_t total = reached >= kNextUiPages + kMinPages ? reached : held;
+    if (const char* test = std::getenv("DEADUI_FB_PAGES"); test && std::atoi(test) > 0)
+        total = std::min(total, static_cast<std::uint32_t>(std::atoi(test)));
+    if (total >= kNextUiPages + kMinPages) {
+        s.first = std::max(kNextUiPages, total > kMaxPages ? total - kMaxPages : 0u);
+        s.pages = std::min(total - s.first, kMaxPages);
+    } else {
+        s.first = 0;
+        s.pages = std::min(total, kMaxPages);
+    }
     const VkDeviceSize size = s.page_bytes * (s.first + s.pages);
     if (s.line < v.xres * 4 || s.pages < kMinPages || size > fix.smem_len) {
-        error = "fb0 has too few pages";
+        error = "fb0 has too few pages: " + std::to_string(held) + " of " + std::to_string(v.xres) + "x" + std::to_string(v.yres) +
+                " (" + std::to_string(fix.smem_len) + " bytes, " + std::to_string(s.line) + " a line), " +
+                std::to_string(kMinPages) + " needed";
         return nullptr;
     }
     s.mode = v;
@@ -322,13 +333,13 @@ Fb0Presenter::~Fb0Presenter() {
         vkFreeMemory(s_->device, s_->memory, nullptr);
     if (s_->fd >= 0) {
         if (s_->memory || s_->raised) {
-            // NextUI's mode again, and its page, unless one of NextUI's own pages is on the screen: Deadcast's menu over
-            // the game (an H700's, in those pages), which stays up as the game ends under it, rather than the menu's
-            // picture before it
+            // NextUI's mode again, and its page, unless Deadcast's menu over the game may be on the screen, which stays up
+            // as the game ends under it, rather than the menu's picture before it: an H700's menu is in NextUI's own pages,
+            // or (frames from page 0, every page NextUI's and the frames' both) in two of the frames'
             fb_var_screeninfo v = s_->as_found;
             fb_var_screeninfo now{};
-            if (ioctl(s_->fd, FBIOGET_VSCREENINFO, &now) == 0 && now.yres == v.yres && now.yoffset < kNextUiPages * v.yres &&
-                now.yoffset + v.yres <= v.yres_virtual)
+            if (ioctl(s_->fd, FBIOGET_VSCREENINFO, &now) == 0 && now.yres == v.yres && now.yoffset + v.yres <= v.yres_virtual &&
+                (now.yoffset < kNextUiPages * v.yres || s_->first == 0))
                 v.yoffset = now.yoffset;
             ioctl(s_->fd, s_->raised ? FBIOPUT_VSCREENINFO : FBIOPAN_DISPLAY, &v);
         }
