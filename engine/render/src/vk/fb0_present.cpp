@@ -322,8 +322,14 @@ Fb0Presenter::~Fb0Presenter() {
         vkFreeMemory(s_->device, s_->memory, nullptr);
     if (s_->fd >= 0) {
         if (s_->memory || s_->raised) {
-            // NextUI's page again, in its own mode
+            // NextUI's mode again, and its page, unless one of NextUI's own pages is on the screen: Deadcast's menu over
+            // the game (an H700's, in those pages), which stays up as the game ends under it, rather than the menu's
+            // picture before it
             fb_var_screeninfo v = s_->as_found;
+            fb_var_screeninfo now{};
+            if (ioctl(s_->fd, FBIOGET_VSCREENINFO, &now) == 0 && now.yres == v.yres && now.yoffset < kNextUiPages * v.yres &&
+                now.yoffset + v.yres <= v.yres_virtual)
+                v.yoffset = now.yoffset;
             ioctl(s_->fd, s_->raised ? FBIOPUT_VSCREENINFO : FBIOPAN_DISPLAY, &v);
         }
         close(s_->fd);
