@@ -294,6 +294,8 @@ private:
     int input_fd_ = -1;
     std::uint32_t input_buttons_ = 0;  // bit per evdev button code from BTN_SOUTH
     int input_hat_x_ = 0, input_hat_y_ = 0, input_l2_ = 0, input_r2_ = 0;
+    int input_stick_x_ = 0, input_stick_y_ = 0;          // the left stick, as the device reports it
+    float stick_reach_x_ = 0.0f, stick_reach_y_ = 0.0f;  // its axes' reach either side of centre; 0: no stick
     std::uint32_t pad_inputs_[kPadControlCount]{};  // per control: the pad's inputs driving it, a bit each
     // The handheld's vibration motor (NextUI builds): on until rumble_until_ (poll()
     // stops it), at rumble_uv_ microvolts; written to the device only when they change.

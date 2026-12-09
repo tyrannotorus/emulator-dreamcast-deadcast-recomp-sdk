@@ -71,7 +71,7 @@ The port layer plays the game on this layout, with nothing declared:
 | A, B, X, Y | `a`, `b`, `x`, `y` | `A`, `B`, `X`, `Y` |
 | Start | `start` | `START` |
 | L, R triggers | `ltrigger`, `rtrigger` | `L1,L2` and `R1,R2` |
-| Stick | `stick_up`, `stick_down`, `stick_left`, `stick_right` | none |
+| Stick | `stick_up`, `stick_down`, `stick_left`, `stick_right` | none; the handheld's own left stick, where it has one (the H700's), always drives it |
 
 To let the player remap them, declare each control they may change in `module.cfg`, with its default:
 

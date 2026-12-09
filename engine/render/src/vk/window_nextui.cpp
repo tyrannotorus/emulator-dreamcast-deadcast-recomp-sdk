@@ -14,6 +14,7 @@
 #include <iterator>
 #include <string_view>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +30,7 @@ struct Handheld {
     int a, b, x, y, l1, r1, select, start, l3, r3, menu;
     int l2, r2;            // L2 and R2 as keys, or -1:
     int l2_axis, r2_axis;  // as axes, positive while pressed, or -1
+    int stick_x, stick_y;  // the left stick's axes (right and down positive), or -1 for none
     const char* l3_label;  // what L3 and R3 are labelled
     const char* r3_label;
     bool motor_voltage;    // the motor's strength as a voltage; else only on or off
@@ -39,12 +41,23 @@ constexpr std::uint32_t kFramesInFlight = 2;
 
 // The Brick: trimui_inputd's pad; L3 and R3 are its FN1 and FN2
 constexpr Handheld kBrick{"tg5040", "TRIMUI Player1", BTN_EAST, BTN_SOUTH, BTN_WEST, BTN_NORTH, BTN_TL, BTN_TR,
-                          BTN_SELECT, BTN_START, BTN_THUMBL, BTN_THUMBR, BTN_MODE, -1, -1, ABS_Z, ABS_RZ,
+                          BTN_SELECT, BTN_START, BTN_THUMBL, BTN_THUMBR, BTN_MODE, -1, -1, ABS_Z, ABS_RZ, -1, -1,
                           "FN1", "FN2", true};
 // An H700 handheld: the gpio pad's codes are named other than its buttons (BTN_SOUTH is A, BTN_C Y, BTN_SELECT L2...)
 constexpr Handheld kH700{"h700", "ANBERNIC-keys", BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_C, BTN_WEST, BTN_Z,
-                         BTN_TL, BTN_TR, BTN_TR2, BTN_MODE, BTN_TL2, BTN_SELECT, BTN_START, -1, -1,
+                         BTN_TL, BTN_TR, BTN_TR2, BTN_MODE, BTN_TL2, BTN_SELECT, BTN_START, -1, -1, ABS_Z, ABS_RX,
                          "L3", "R3", false};
+
+// The left stick's radial dead zone, as Deadcast's emulator plays it (its mappings' dead_zone 10)
+constexpr float kStickDeadZone = 0.10f;
+
+// an axis's reach either side of its centre, by the device; 0 without it
+float axis_reach(int fd, int code) {
+    input_absinfo info{};
+    if (fd < 0 || code < 0 || ioctl(fd, EVIOCGABS(code), &info) != 0)
+        return 0.0f;
+    return static_cast<float>(std::max(std::abs(info.minimum), std::abs(info.maximum)));
+}
 
 // This one, by $PLATFORM; null for any other
 const Handheld* handheld() {
@@ -190,6 +203,8 @@ bool Window::create(const char* title, int width, int height) {
     input_fd_ = open_pad(hand_->pad);
     if (input_fd_ < 0)
         std::fprintf(stderr, "window: no pad (%s); the game gets no input\n", hand_->pad);
+    stick_reach_x_ = axis_reach(input_fd_, hand_->stick_x);
+    stick_reach_y_ = axis_reach(input_fd_, hand_->stick_y);
     // The motor off, in case an earlier run left it on; the Brick's voltage as NextUI set it, to restore on exit.
     if (hand_->motor_voltage) {
         write_int(kRumblePower, 0);
@@ -395,6 +410,10 @@ bool Window::poll() {
                     input_l2_ = ev.value;
                 else if (ev.code == hand_->r2_axis)
                     input_r2_ = ev.value;
+                else if (ev.code == hand_->stick_x)
+                    input_stick_x_ = ev.value;
+                else if (ev.code == hand_->stick_y)
+                    input_stick_y_ = ev.value;
             }
         }
     }
@@ -417,12 +436,30 @@ bool Window::poll() {
         in(button(input_buttons_, h.l3), kInL3) | in(button(input_buttons_, h.r3), kInR3) |
         in(input_hat_y_ < 0, kInUp) | in(input_hat_y_ > 0, kInDown) |
         in(input_hat_x_ < 0, kInLeft) | in(input_hat_x_ > 0, kInRight);
+    // The handheld's left stick, where it has one: the Dreamcast pad's stick, always, as Deadcast's emulator plays it. A
+    // radial dead zone, each axis rescaled from the zone's edge.
+    float stick[kPadControlCount] = {};
+    if (stick_reach_x_ > 0.0f && stick_reach_y_ > 0.0f) {
+        const float x = std::clamp(static_cast<float>(input_stick_x_) / stick_reach_x_, -1.0f, 1.0f);
+        const float y = std::clamp(static_cast<float>(input_stick_y_) / stick_reach_y_, -1.0f, 1.0f);
+        const float r = std::sqrt(x * x + y * y);
+        if (r >= kStickDeadZone && r > 0.0f) {
+            const auto rescaled = [r](float v) {
+                const float n = std::abs(v), zone = n * kStickDeadZone / r;
+                return std::min(1.0f, (n - zone) / (1.0f - zone));
+            };
+            stick[static_cast<unsigned>(x < 0.0f ? PadControl::StickLeft : PadControl::StickRight)] = rescaled(x);
+            stick[static_cast<unsigned>(y < 0.0f ? PadControl::StickUp : PadControl::StickDown)] = rescaled(y);
+        }
+    }
     for (unsigned i = 0; i < kPadControlCount; ++i) {
-        const bool on = (pad_inputs_[i] & held) != 0;
+        const bool bound = (pad_inputs_[i] & held) != 0;
+        const float value = bound ? 1.0f : stick[i];
+        const bool on = value > 0.0f;
         const bool was = pad_held_[0][i];
         pad_held_[0][i] = on;
         pad_pressed_[0][i] = on && !was;
-        pad_value_[0][i] = on ? 1.0f : 0.0f;
+        pad_value_[0][i] = value;
     }
     return running_;
 }
