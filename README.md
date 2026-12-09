@@ -1,8 +1,8 @@
 # Deadcast recomp SDK
 
 The engine and port layer for Deadcast's recomp modules. A recomp module is a recompiled build of one Dreamcast
-game for the TrimUI Brick: the game's SH-4 code translated to C++ at build time from the builder's own disc, and
-played under Deadcast in place of its emulation. A module is its own repository, with this one as a submodule (`sdk/`),
+game for NextUI's handhelds, the TrimUI Brick and the Anbernic H700 ones: the game's SH-4 code translated to C++ at
+build time from the builder's own disc, and played under Deadcast in place of its emulation. One build plays on both. A module is its own repository, with this one as a submodule (`sdk/`),
 released as a tarball.
 
 ## What every module follows
@@ -39,15 +39,22 @@ title = My Game           what the menu calls it
 version = 1.0.0
 exec = mygame             the executable, beside the manifest
 needs = 1.2.0             the oldest Deadcast it runs under: the store offers it to no older one
+platform = tg5040, h700   the handhelds it plays on, by NextUI's $PLATFORM; none: tg5040 (the Brick) only
 disc = 0123abcd...        each disc it plays: the SHA-1 its CHD's header records (one line each)
-setting = scale | Resolution | 1=640x480, panel=1024x768 | panel
+setting = rumble | Vibration | 0=Off, 100=On | 100
                           each setting: key | name | value=label, ... | default
+setting.tg5040 = ...      a setting on that handheld only, in place of a plain one with its key
 ```
+
+The store offers a module only on the handhelds its `platform` names, and Deadcast plays it only there.
 
 Deadcast shows them in Options, with Core on the module, keeps the values in the module's own `recomp-data/<id>/settings.cfg`, and hands every value to the module as it starts, as
 `--set <key>=<value>`, a port layer setting (`dreamcomp::settings()`). The port layer applies `scale` and `rumble` (0-100)
 itself, live; a module's own settings it applies itself, hearing of each change while the game runs through
 `PortInfo::on_setting`. **Show FPS** is always the first row there, undeclared.
+
+`scale` is the resolution drawn at: `1` (640x480) or `panel`, the largest 4:3 picture the screen holds. A module with no
+Resolution row sets its own in `PortInfo::scale` (`dreamcomp::kScalePanel`, or `1`); with neither, it draws at 640x480.
 
 A module that does something of its own with the handheld has the device through `dream::System`: `leds` and
 `leds_release` light the LEDs (on every one, or on the back ones only), given back to NextUI while the host's menu is
@@ -74,7 +81,7 @@ control = a | A Button | A      key | name | the pad's inputs, comma separated, 
 
 Options then has a **Controls** page for the module, drawn by Deadcast, as the emulator's is: A waits for a press, X
 clears, and a press taken leaves any other declared control that had it. The inputs are `A B X Y L1 R1 L2 R2 SELECT START
-FN1 FN2 UP DOWN LEFT RIGHT`, by the labels on the device. MENU is Deadcast's and cannot be bound, and Deadcast's menu keeps
+L3 R3 UP DOWN LEFT RIGHT`, by the labels on the device (the Brick's L3 and R3 are its `FN1` and `FN2`, either name taken). MENU is Deadcast's and cannot be bound, and Deadcast's menu keeps
 its own buttons whatever the game's are. A control not declared stays on its default, and a module that declares none has
 no page. The values reach the module like its settings, as `control.<key>`, and apply at once. They are the module's alone:
 nothing comes from the emulator's Controls, and its defaults differ (there, the Dreamcast's A is the button labelled B).
@@ -92,6 +99,21 @@ Every key is optional. The changelog is for the version in `module.cfg`, and `fo
   "repo": "https://github.com/..."
 }
 ```
+
+## The handhelds
+
+| | TrimUI Brick (`tg5040`) | Anbernic H700 handhelds (`h700`) |
+|---|---|---|
+| Screen | 1024x768 | the handheld's own: 640x480 on most, 720x480 (RG34XX), 720x720 (RG CubeXX) |
+| GPU | PowerVR GE8300, through the system's Vulkan loader | Mali-G31, through the Vulkan driver Deadcast ships (`DEADCAST_VULKAN_DRIVER`) |
+| Pad | `TRIMUI Player1`, L2 and R2 analog | `ANBERNIC-keys`, L2 and R2 buttons |
+| Vibration | strength 0-100 | on or off |
+| LEDs | yes | none (`leds` is empty) |
+
+A portrait screen (the RG28XX's) is not supported: the module ends with that error. The module opens Vulkan as it starts,
+linking no Vulkan loader: the driver Deadcast names in `DEADCAST_VULKAN_DRIVER`, else the system's `libvulkan.so.1`. Its
+frames go to the last pages fb0 holds, at most five, never NextUI's 0 and 1 (the Brick's 16-20, an H700's 2-5), and
+Deadcast's menu over the game to the two before them.
 
 ## How Deadcast runs a module
 
